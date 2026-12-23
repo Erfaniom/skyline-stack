@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Skyline Stack</title>
+<meta name="claude:search" content="Skyline Stack is an online tycoon board game for up to 10 players on phones. Players roll dice along a winding track, buy made-up brand signs and stack them into towers. The first tower to reach the goal height wins.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#dcecef;--card:#fff;--ink:#17264d;--sun:#ffc933;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a33;--card:#1c2a4d;--ink:#eef3ff;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a33;--card:#1c2a4d;--ink:#eef3ff;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:inherit;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 'Bricolage Grotesque',system-ui,sans-serif;padding:14px 12px 200px}
+main,.dock>div{max-width:460px;margin:0 auto}
+h1{font-size:34px;line-height:1;margin-bottom:12px}
+button,input{font:inherit;min-height:48px;border-radius:12px;border:2px solid var(--ink);padding:0 14px;background:var(--card);color:var(--ink);width:100%}
+input{margin:6px 0}
+.go{background:var(--sun);color:#17264d;font-weight:800}
+.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}.row>*{flex:1;min-width:120px}
+.towers{display:flex;gap:6px;overflow-x:auto;margin:8px 0 12px}
+.tw{flex:1 0 54px;text-align:center;font-size:11px;white-space:nowrap;overflow:hidden}
+.stack{height:128px;display:flex;flex-direction:column-reverse;border-top:2px dashed #e8505b;border-bottom:4px solid var(--ink)}
+.blk{display:grid;place-items:center;flex:none;border-radius:4px;border:1px solid var(--bg);min-height:0;overflow:hidden}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.sq{background:var(--card);border-radius:10px;min-height:76px;padding:3px;text-align:center;font-size:10px;line-height:1.15;border:2px solid transparent}
+.sq.on{border-color:var(--ink);background:var(--sun);color:#17264d}
+.sq i{font-style:normal;font-size:20px;display:block}
+.dot{display:inline-block;width:15px;height:15px;border-radius:50%;font:800 9px/15px system-ui;color:#fff;margin:1px}
+.dock{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:2px solid var(--ink);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
+.code{font-size:56px;font-weight:800;letter-spacing:.12em}
+</style></head><body>
+<main id="app">Connecting…</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const B='Pip Pickle 🥒,Moonbus 🚌,Zoomsock 🧦,Gigglegum 🍬,Cloudmop 🧽,Kettlewhale 🐳,Noodle Orbit 🍜,Biscuit Radio 📻,Cactus Fizz 🌵,Fernbyte 🌿,Volt Otter 🦦,Paperkite Air 🪁,Lumen Yak 🎬,Rocketloaf 🚀,Bumble Bank 🐝,Frost Fox 🦊,Turbo Tortoise 🐢,Marble Mango 🥭,Comet Cycles 🚲,Owl Optics 🦉,Gold Gecko 🦎,Starling Motors 🏎️'.split(',').map(x=>{const i=x.lastIndexOf(' ');return[x.slice(0,i),x.slice(i+1)]});
+const GR='0011122233344455566677',T=['G',0,'E',1,'X',2,'C',3,'R',4,'V',5,'U',6,7,8,'E',9,'C',10,'F',11,'X',12,13,14,'R',15,'W',16,'J',17,18,'E',19,'C',20,'X','E',21];
+const S={G:['🚉','Start'],E:['👑','Power card'],C:['🎲','Luck'],X:['⬇️','Tower tax'],R:['🎯','Rival tax'],V:['🚔','Lockup visit'],F:['🅿️','Parking'],J:['🚨','Go to lockup'],U:['💡','Power co. $150'],W:['💧','Water co. $150'],O:['🏢','Office']};
+const CARDS=['Each rival pays you $50','Add a free office','Knock down the tallest rival’s top billboard','Collect your tower value','Leave lockup free'];
+const C=['#e8505b','#1b7fd1','#0f8a6a','#8b4fd0','#d9730d','#c2327a','#6b7a22','#44506e','#00798c','#8a5a3b'];
+const num=i=>typeof i=='number',nm_=i=>num(i)?B[i][0]:S[i][1].replace(' $150',''),ic=i=>num(i)?B[i][1]:S[i][0];
+const hgt=i=>num(i)&&i>=11?2:1,cost=i=>num(i)?50*(+GR[i]+1):150;
+const tall=p=>p.s.reduce((a,i)=>a+hgt(i),0),val=p=>50*tall(p);
+const esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const app=document.getElementById('app');
+let db,me,G,code,seats=[],busy,note='';
+const say=(s,t)=>s.log=[t,...(s.log||[])].slice(0,4);
+const cur=s=>s.p[s.order[s.turn]],all=s=>s.order.map(i=>s.p[i]);
+const count=(s,x)=>all(s).reduce((a,p)=>a+p.s.filter(i=>i===x).length,0);
+const rivals=s=>s.order.filter(i=>s.p[i]!==cur(s)&&s.p[i].s.length);
+function give(s,p,i){p.s.push(i);if(!num(i))return;const g=GR[i];if(!p.g.includes(g)&&[...GR].every((x,k)=>x!=g||p.s.includes(k))&&count(s,'O')<6){p.g+=g;p.s.push('O');say(s,p.n+' completed a set: free office')}}
+function pay(s,p,a,to){if(p.cash>=a){p.cash-=a;if(to)to.cash+=a}else if(p.s.length){const i=p.s.pop();if(to)give(s,to,i);say(s,p.n+' couldn’t pay and lost '+nm_(i))}}
+const jail=p=>{p.pos=10;p.j=1};
+function done(s){
+ const w=s.order.find(i=>tall(s.p[i])>=s.goal);
+ if(w){s.status='over';s.winner=w;return}
+ const p=cur(s);
+ if(!(s.again&&!p.j)){p.d=0;s.turn=(s.turn+1)%s.order.length}
+ s.again=false;s.phase='roll'}
+function move(s,n){const p=cur(s);if(p.pos+n>=40){const m=val(p)||50;p.cash+=m;say(s,p.n+' passed Start: +$'+m)}p.pos=(p.pos+n)%40;land(s)}
+function land(s){
+ const p=cur(s),t=T[p.pos];s.phase='';
+ if(num(t)){const o=all(s).find(q=>q.s.includes(t));if(!o)s.phase='buy';else if(o!==p&&!o.j){say(s,p.n+' owes '+o.n+' $'+val(o));pay(s,p,val(o),o)}}
+ else if(t=='U'||t=='W'){if(count(s,t)<4)s.phase='buy'}
+ else if(t=='E'){p.c.push(Math.random()*4|0);say(s,p.n+' drew a Power card')}
+ else if(t=='C'){const k=Math.random()*5|0;say(s,p.n+' drew Luck: '+['+$100','pay $50','go to Start','go to lockup','lockup pass'][k]);
+  if(k==0)p.cash+=100;else if(k==1)pay(s,p,50);else if(k==2){p.cash+=val(p)||50;p.pos=0}else if(k==3)jail(p);else p.c.push(4)}
+ else if(t=='X'&&p.s.length)say(s,p.n+' returned '+nm_(p.s.pop()))
+ else if(t=='R'&&rivals(s).length)s.phase='rival';
+ else if(t=='F'&&p.cash>=100)s.phase='park';
+ else if(t=='J')jail(p);
+ if(!s.phase)done(s)}
+function roll(s){
+ const p=cur(s),r=()=>1+Math.random()*6|0,a=r(),b=r();s.dice=[a,b];s.again=false;
+ if(p.j){if(a==b&&b>1){p.j=0;return move(s,a+b)}if(++p.j>3){pay(s,p,50);p.j=0;return move(s,b>1?a+b:a)}return done(s)}
+ if(b==1){if(all(s).some(q=>q.s.length))s.phase='swap';else move(s,a);return}
+ if(a==b){s.again=true;if(++p.d==3){jail(p);return done(s)}}
+ move(s,a+b)}
+function auction(s){const a=s.a;if(a.q.length&&!(a.q.length==1&&a.q[0]==a.who))return;if(a.who){const p=s.p[a.who];p.cash-=a.bid;give(s,p,a.t);say(s,p.n+' won '+nm_(a.t)+' for $'+a.bid)}s.a=null;done(s)}
+function play(s,a,v){
+ const p=cur(s),t=T[p.pos];
+ if(a=='roll')roll(s);
+ else if(a=='buy'){p.cash-=cost(t);give(s,p,t);say(s,p.n+' bought '+nm_(t));done(s)}
+ else if(a=='auc'){s.phase='bid';s.a={t,bid:0,who:null,q:s.order.slice(s.turn).concat(s.order.slice(0,s.turn))}}
+ else if(a=='bid'){s.a.bid+=50;s.a.who=s.a.q[0];s.a.q.push(s.a.q.shift());auction(s)}
+ else if(a=='fold'){s.a.q.shift();auction(s)}
+ else if(a=='rival'){say(s,s.p[v].n+' lost '+nm_(s.p[v].s.pop()));done(s)}
+ else if(a=='swap'){const[x,y]=v.split('|').map(i=>s.p[i]),i=x.s.pop(),j=y.s.pop();if(j!=null)give(s,x,j);give(s,y,i);say(s,x.n+' and '+y.n+' swapped tops');done(s)}
+ else if(a=='nosw')move(s,s.dice[0]);
+ else if(a=='go'){p.cash-=100;const n=(+v-p.pos+40)%40;move(s,n)}
+ else if(a=='bail'){p.cash-=100;p.j=0}
+ else if(a=='office'){p.cash-=500;p.s.push('O');check(s)}
+ else if(a=='card'){const k=p.c.splice(+v,1)[0];say(s,p.n+' played: '+CARDS[k]);
+  if(k==0)all(s).forEach(q=>{if(q!==p){const m=Math.min(50,q.cash);q.cash-=m;p.cash+=m}});
+  else if(k==1){if(count(s,'O')<6)p.s.push('O')}
+  else if(k==2){const q=rivals(s).map(i=>s.p[i]).sort((x,y)=>tall(y)-tall(x))[0];if(q)q.s.pop()}
+  else if(k==3)p.cash+=val(p);else p.j=0;
+  check(s)}
+ else done(s)}
+function check(s){const w=s.order.find(i=>tall(s.p[i])>=s.goal);if(w){s.status='over';s.winner=w}}
+async function act(fn){
+ if(busy)return;busy=true;const s=JSON.parse(JSON.stringify(G));fn(s);
+ try{await db.doc('rooms/'+code).set(s);G=s;note=''}catch(e){note='That didn’t send. Check your connection and try again.'}
+ busy=false;render()}
+async function join(make){
+ const n=nm.value.trim().slice(0,12);let c=cd.value.trim().toUpperCase();
+ const fail=t=>msg.textContent=t;
+ if(!n)return fail('Type your name first.');
+ if(make)c=Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join('');
+ else if(!/^[A-Z]{4}$/.test(c))return fail('Enter the 4-letter room code.');
+ try{
+  const ref=db.doc('rooms/'+c),x=await ref.get();
+  if(!make&&!x.exists)return fail('No room with that code.');
+  if(make)await ref.set({status:'lobby',host:me});
+  await db.doc(`rooms/${c}/seats/${me}`).set({id:me,n,t:Date.now()});
+  code=c;ls('nm',n);try{location.hash='r-'+c}catch(e){}
+  const lost=()=>{note='Connection lost. Reload to rejoin.';render()};
+  ref.onSnapshot(q=>{if(q.exists){G=JSON.parse(JSON.stringify(q.data()));render()}},lost);
+  db.collection(`rooms/${c}/seats`).onSnapshot(q=>{seats=q.docs.map(d=>d.data()).sort((a,b)=>a.t-b.t);render()},lost);
+ }catch(e){fail('Couldn’t reach the game server. Check your connection and try again.')}}
+function home(){
+ const h=location.hash.slice(3);
+ app.innerHTML=`<h1>Skyline Stack</h1><p>Buy signs. Stack them high. Up to 10 players, each on their own phone.</p><input id="nm" maxlength="12" placeholder="Your name" value="${esc(ls('nm'))}" aria-label="Your name"><button class="go" data-a="make">Create a room</button><input id="cd" maxlength="4" placeholder="Room code" aria-label="Room code" autocapitalize="characters" value="${esc(h)}"><button data-a="join">Join room</button><p id="msg" role="alert"></p>`}
+function render(){
+ if(!G)return;const host=G.host==me;
+ if(G.status=='lobby'){app.innerHTML=`<p>Room code</p><div class="code">${esc(code)}</div><p>Friends open this page and enter the code.</p><button data-a="invite">Share invite link</button><ol>${seats.map((p,i)=>`<li>${esc(p.n)}${i>9?' (watching)':''}</li>`).join('')}</ol>${host?`<button class="go" data-a="start" ${seats.length<2?'disabled':''}>Start game</button>`:'Waiting for the host.'}<p>${esc(note)}</p>`;return}
+ const p=cur(G),t=T[p.pos],who=G.phase=='bid'?G.a.q[0]:G.order[G.turn],mine=who==me&&G.status=='play',my=G.p[me];
+ const btn=(a,l,v,go)=>`<button ${go?'class="go"':''} data-a="${a}" data-v="${esc(v??'')}">${l}</button>`;
+ let c='';
+ if(G.status=='over')c=host?btn('again','Play again','',1):'';
+ else if(mine){const f=G.phase;
+  if(f=='roll'){c=btn('roll','Roll dice','',1);if(p.j&&p.cash>=100)c+=btn('bail','Pay $100 to leave lockup');if(p.cash>=500&&count(G,'O')<6)c+=btn('office','Buy office $500');p.c.forEach((k,i)=>{if(k!=4||p.j)c+=btn('card',CARDS[k],i)})}
+  else if(f=='buy')c=(p.cash>=cost(t)?btn('buy',`Buy ${nm_(t)} $${cost(t)}`,'',1):'')+btn('auc','Auction it');
+  else if(f=='bid')c=(my.cash>=G.a.bid+50?btn('bid',`Bid $${G.a.bid+50}`,'',1):'')+btn('fold','Drop out');
+  else if(f=='rival')c=rivals(G).map(i=>btn('rival',`${ic(G.p[i].s.at(-1))} from ${esc(G.p[i].n)}`,i)).join('');
+  else if(f=='swap'){c=btn('nosw',`Move ${+G.dice[0]} instead`,'',1);G.order.forEach((i,x)=>G.order.slice(x+1).forEach(j=>{const a=G.p[i],b=G.p[j];if(a.s.length||b.s.length){const[y,z]=a.s.length?[i,j]:[j,i];c+=btn('swap',`${esc(a.n)} ${a.s.length?ic(a.s.at(-1)):'–'} ⇄ ${b.s.length?ic(b.s.at(-1)):'–'} ${esc(b.n)}`,y+'|'+z)}}))}
+  else if(f=='park')c=btn('pass','Stay','',1)+T.map((x,i)=>i==p.pos?'':btn('go',`${ic(x)} ${nm_(x)} ($100)`,i)).join('')}
+ else if(host)c=btn(G.phase=='bid'?'fold':'pass','Skip idle player');
+ const head=G.status=='over'?esc(G.p[G.winner].n)+' wins!':G.phase=='bid'?`Auction: ${nm_(G.a.t)}, top bid $${+G.a.bid}. ${mine?'Your bid':esc(G.p[who].n)+' to bid'}`:`${mine?'Your turn':esc(p.n)+'’s turn'}${G.dice?`, rolled ${+G.dice[0]} and ${G.dice[1]==1?'swapper':+G.dice[1]}`:''}`;
+ const towers=G.order.map((i,k)=>{const q=G.p[i];return`<div class="tw"><div class="stack">${q.s.map(b=>`<div class="blk" style="height:${hgt(b)/G.goal*100}%;background:${num(b)?`hsl(${GR[b]*45} 55% 40%)`:'#667'}">${ic(b)}</div>`).join('')}</div><span class="dot" style="background:${C[k]}">${k+1}</span> ${i==me?'You':esc(q.n)}<br>$${+q.cash}<br>${tall(q)}/${+G.goal}${q.j?' 🔒':''}</div>`}).join('');
+ const board=T.map((x,i)=>{const r=i/4|0,col=r%2?3-i%4:i%4;return`<div class="sq ${p.pos==i?'on':''}" style="grid-area:${r+1}/${col+1}"><i>${ic(x)}</i>${num(x)?`${B[x][0]}<br>$${cost(x)}, ${hgt(x)}▮`:S[x][1]}<br>${G.order.map((j,k)=>G.p[j].pos==i?`<span class="dot" style="background:${C[k]}">${k+1}</span>`:'').join('')}</div>`}).join('');
+ app.innerHTML=`<div>Room ${esc(code)}. First to ${+G.goal} floors wins.</div><div class="towers">${towers}</div><div class="board">${board}</div><div class="dock"><div><b>${head}</b><br><small>${(G.log||[]).map(esc).join('<br>')} ${esc(note)}</small><div class="row" style="max-height:120px;overflow:auto">${c}</div></div></div>`}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-a]');if(!b)return;const{a,v}=b.dataset;
+ if(a=='make'||a=='join')return join(a=='make');
+ if(a=='invite'){const u=location.href;return navigator.share?navigator.share({url:u}).catch(()=>{}):navigator.clipboard.writeText(u).then(()=>b.textContent='Link copied')}
+ act(s=>{
+  if(a=='start'){const l=seats.slice(0,10);Object.assign(s,{status:'play',order:l.map(x=>x.id),p:Object.fromEntries(l.map(x=>[x.id,{n:x.n,pos:0,cash:1000,s:[],c:[Math.random()*4|0,Math.random()*4|0],j:0,d:0,g:''}])),turn:0,phase:'roll',goal:l.length>4?8:12,log:[],dice:null,winner:null,a:null,again:false})}
+  else if(a=='again')s.status='lobby';
+  else play(s,a,v)})});
+const ls=(k,v)=>{try{if(v!=null)localStorage[k]=v;return localStorage[k]||''}catch(e){return''}};
+function start(){
+ if(!window.mqtt){app.textContent='Couldn’t load the game. Check your connection and reload.';return}
+ me=ls('sid')||'g'+Math.random().toString(36).slice(2,10);ls('sid',me);
+ const R='skyline-stack-v2-q7x2k9/',cache={},subs=[],M=mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
+ const snap=p=>({exists:p in cache,data:()=>cache[p]}),sub=t=>M.subscribe(R+t,{qos:1});
+ let up;
+ M.on('message',(t,m)=>{const k=t.slice(R.length);if(k=='q'){const p=String(m);Object.keys(cache).filter(x=>x==p||x.startsWith(p+'/')).forEach(x=>M.publish(R+x,JSON.stringify(cache[x]),{qos:1,retain:true}));return}try{cache[k]=JSON.parse(m)}catch(e){return}subs.forEach(f=>f(k))});
+ M.on('connect',()=>{note='';sub('q');if(up)return render();up=1;home()});
+ M.on('offline',()=>{note='Reconnecting…';render()});
+ setTimeout(()=>{if(!up)app.textContent='Can’t reach the game server yet. Try another network or reload.'},10000);
+ db={
+  doc:p=>({
+   get:()=>new Promise(ok=>{let n=0,iv;const end=()=>{clearInterval(iv);ok(snap(p))};subs.push(k=>{if(k==p)end()});sub(p);iv=setInterval(()=>{M.publish(R+'q',p);if(++n>6)end()},1500);if(p in cache)end()}),
+   set:v=>new Promise((ok,no)=>{if(!M.connected)return no();M.publish(R+p,JSON.stringify(v),{qos:1,retain:true},e=>{if(e)return no(e);cache[p]=v;ok()})}),
+   onSnapshot:cb=>{subs.push(k=>{if(k==p)cb(snap(p))});sub(p);if(p in cache)cb(snap(p))}}),
+  collection:p=>({onSnapshot:cb=>{const mine=k=>k.startsWith(p+'/');subs.push(k=>{if(mine(k))cb({docs:Object.keys(cache).filter(mine).map(snap)})});sub(p+'/+')}})}}
+start();
+</script></body></html>
